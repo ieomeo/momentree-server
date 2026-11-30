@@ -348,3 +348,24 @@ export async function addComment(ctx: Ctx, postIdArg: unknown, contentArg: unkno
   }
 }
 
+
+async function ownComment(ctx: Ctx, idArg: unknown) {
+  const me = requireUser(ctx);
+  const id = str(idArg, 60);
+  const row = check(await ctx.db.from('comments').select('*').eq('id', id).eq('author_id', me.id).maybeSingle());
+  if (!row) throw new HttpError(404, '내 댓글을 찾을 수 없어요.');
+  return { me, id, row };
+}
+export async function editComment(ctx: Ctx, idArg: unknown, contentArg: unknown): Promise<void> {
+  const {me,id,row} = await ownComment(ctx,idArg);
+  assertNotRestricted(ctx,me);
+  await assertCanView(ctx, me, await loadPost(ctx, String(row.post_id)));
+  if (row.hidden) throw new HttpError(400, '게시 중단된 댓글은 수정할 수 없어요.');
+  const content = str(contentArg,1000).trim();
+  if (!content || content.length > 300) throw new HttpError(400, '댓글을 1~300자로 입력해주세요.');
+  check(await ctx.db.from('comments').update({content}).eq('id',id).eq('author_id',me.id).eq('hidden',false));
+}
+export async function deleteComment(ctx: Ctx, idArg: unknown): Promise<void> {
+  const {me,id} = await ownComment(ctx,idArg);
+  check(await ctx.db.from('comments').delete().eq('id',id).eq('author_id',me.id));
+}

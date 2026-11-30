@@ -35,6 +35,8 @@ export const handlers: Record<string, Handler> = {
 
   'comment.list': posts.listComments,
   'comment.add': posts.addComment,
+  'comment.edit': posts.editComment,
+  'comment.delete': posts.deleteComment,
 
   'social.subscribe': social.subscribe,
   'social.block': social.block,
