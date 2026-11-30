@@ -26,6 +26,7 @@ export async function toViews(ctx: Ctx, rows: Row[]) {
       title: r.title as string,
       content: r.content as string,
       createdAt: r.created_at as string,
+      editedAt: r.edited_at as string | null,
       likedBy: likes.filter((l) => l.post_id === r.id).map((l) => l.user_id as string),
       hidden: !!(r.hidden || r.moderation_hidden),
       pinned: r.pinned as boolean,
@@ -169,7 +170,7 @@ export async function update(ctx: Ctx, idArg: unknown, inputArg: unknown) {
   if ((fields.category === NOTICE_CATEGORY) !== (post.category === NOTICE_CATEGORY)) {
     throw new HttpError(400, '수정할 때는 공지글 유형을 변경할 수 없어요.');
   }
-  const updated = check(await ctx.db.from('posts').update(fields)
+  const updated = check(await ctx.db.from('posts').update({...fields, ...(fields.title!==post.title || fields.content!==post.content || fields.category!==post.category ? {edited_at:iso(ctx)} : {})})
     .eq('id', id).eq('author_id', me.id).eq('hidden', false).neq('moderation_hidden', true).select('*').maybeSingle()) as Row | null;
   if (!updated) throw new HttpError(404, '글을 찾을 수 없어요.');
   const count = countCrisisKeywords(`${fields.title} ${fields.content}`);
@@ -318,6 +319,7 @@ export async function listComments(ctx: Ctx, postIdArg: unknown) {
   return visible.map((c) => ({
     id: c.id as string,
     postId: c.post_id as string,
+    parentId: c.parent_id as string | null,
     authorId: (c.author_id as string | null) ?? '',
     nickname: c.author_id && authors.get(c.author_id as string) ? (authors.get(c.author_id as string)!.nickname as string) : DELETED_NICKNAME,
     content: c.content as string,
@@ -325,7 +327,7 @@ export async function listComments(ctx: Ctx, postIdArg: unknown) {
   }));
 }
 
-export async function addComment(ctx: Ctx, postIdArg: unknown, contentArg: unknown): Promise<void> {
+export async function addComment(ctx: Ctx, postIdArg: unknown, contentArg: unknown, parentArg?: unknown): Promise<void> {
   const me = requireUser(ctx);
   assertNotRestricted(ctx, me);
   const content = str(contentArg, 1000).trim();
@@ -333,8 +335,13 @@ export async function addComment(ctx: Ctx, postIdArg: unknown, contentArg: unkno
   if (content.length > 300) throw new HttpError(400, '댓글은 300자 이하로 입력해주세요.');
   const post = await loadPost(ctx, str(postIdArg, 60));
   await assertCanView(ctx, me, post);
+  const parentId = parentArg == null ? null : str(parentArg, 60);
+  if (parentId !== null) {
+    const parent = check(await ctx.db.from('comments').select('author_id,parent_id').eq('id',parentId).eq('post_id',post.id as string).eq('hidden',false).maybeSingle());
+    if (!parent || parent.parent_id || (await hiddenAuthorIds(ctx,me.id)).has(parent.author_id as string)) throw new HttpError(400,'답글을 달 수 없는 댓글이에요.');
+  }
   const commentId = newId();
-  check(await ctx.db.from('comments').insert({ id: commentId, post_id: post.id, author_id: me.id, content, created_at: iso(ctx) }));
+  check(await ctx.db.from('comments').insert({ id: commentId, parent_id: parentId, post_id: post.id, author_id: me.id, content, created_at: iso(ctx) }));
   await earnLeaves(ctx, me.id, 1, '댓글 작성', { type: 'comment', id: commentId });
   if (post.author_id && post.author_id !== me.id) {
     await pushNotifications(ctx, [

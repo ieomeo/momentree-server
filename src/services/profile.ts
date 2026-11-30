@@ -11,12 +11,13 @@ function offset(arg: unknown) { return typeof arg === 'number' && Number.isSafeI
 export async function profile(ctx: Ctx, arg: unknown, startArg: unknown) {
   const me = requireUser(ctx), id = uuid(arg), start = offset(startArg);
   if ((await hiddenAuthorIds(ctx, me.id)).has(id)) throw new HttpError(404, '프로필을 볼 수 없어요.');
-  const user = check(await ctx.db.from('users').select('nickname,avatar,bio').eq('id', id).maybeSingle());
+  const user = check(await ctx.db.from('users').select('nickname,avatar,bio,email,role').eq('id', id).maybeSingle());
   if (!user) throw new HttpError(404, '프로필을 볼 수 없어요.');
   const rows = check(await ctx.db.from('posts').select('id,title,category,created_at').eq('author_id', id)
     .eq('hidden', false).eq('moderation_hidden', false).eq('is_private', false)
     .order('created_at', { ascending: false }).order('id', { ascending: false }).range(start, start + 20)) as Row[];
-  return { ...user, own: me.id === id, more: rows.length > 20, posts: rows.slice(0, 20) };
+  const growthTotal = Number(check(await ctx.db.rpc('garden_total',{p_user:id})));
+  return { nickname:user.nickname, avatar:user.avatar, bio:user.bio, growthStep:[0,3,20,50,100,170,270,400,580,800,1100,1500,2100,3000,4000].filter(min=>growthTotal>=min).length, fixedGrowth:user.role==='admin' && String(user.email).trim().toLowerCase()===ctx.env.superAdminEmail, own: me.id === id, more: rows.length > 20, posts: rows.slice(0, 20) };
 }
 export async function garden(ctx: Ctx) {
   const me = requireUser(ctx);

@@ -262,3 +262,31 @@ export async function restrictionHistory(ctx: Ctx, idArg: unknown) {
   }
   return {known:true,entries};
 }
+
+export async function authorSanctions(ctx: Ctx, kind: unknown, idArg: unknown) {
+  requireAdmin(ctx);
+  const id = str(idArg,60);
+  let uid: unknown;
+  if (kind === 'alert') {
+    const alert = check(await ctx.db.from('crisis_alerts').select('post_id').eq('id',id).maybeSingle());
+    if (alert) uid = check(await ctx.db.from('posts').select('author_id').eq('id',alert.post_id).maybeSingle())?.author_id;
+  } else if (kind === 'report') {
+    const r = check(await ctx.db.from('reports').select('target_id,target_type,moderation_author').eq('id',id).maybeSingle());
+    if (r) {
+      const table = r.target_type==='note'?'direct_notes':r.target_type==='comment'?'comments':'posts';
+      const field = table==='direct_notes'?'sender_id':'author_id';
+      const target = check(await ctx.db.from(table).select(field).eq('id',r.target_id).maybeSingle()) as Row|null;
+      uid = target?.[field] ?? r.moderation_author;
+    }
+  } else throw new HttpError(400,'알 수 없는 검토 유형이에요.');
+  if(typeof uid!=='string') return null;
+  const scope = () => ctx.db.from('moderation_history').select('id,action,restriction_days,created_at,reports!inner(moderation_author)',{count:'exact'}).eq('reports.moderation_author',uid);
+  const [user,recent,warnings,restrictions] = await Promise.all([
+    ctx.db.from('users').select('nickname').eq('id',uid).maybeSingle(),
+    scope().in('action',['경고 및 게시 중단','이용 제한']).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(8),
+    scope().eq('action','경고 및 게시 중단').limit(1),scope().eq('action','이용 제한').limit(1),
+  ]);
+  check(warnings);check(restrictions);
+  return {nickname:check(user)?.nickname ?? '알 수 없는 계정', warnings:warnings.count ?? 0, restrictions:restrictions.count ?? 0,
+    recent:(check(recent) as Row[]).map(r=>({id:r.id,action:r.action,days:r.restriction_days,createdAt:r.created_at}))};
+}

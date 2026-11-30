@@ -62,6 +62,7 @@ export const handlers: Record<string, Handler> = {
 
   'admin.reports': admin.reports,
   'admin.reportHistory': admin.reportHistory,
+  'admin.authorSanctions': admin.authorSanctions,
   'admin.restrictionHistory': admin.restrictionHistory,
   'admin.crisisKeywords': async (ctx) => admin.crisisKeywords(ctx),
   'admin.saveMemo': admin.saveMemo,
