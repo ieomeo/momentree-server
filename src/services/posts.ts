@@ -1,4 +1,4 @@
-import { HttpError } from '../lib/errors';
+﻿import { HttpError } from '../lib/errors';
 import { countCrisisKeywords } from '../lib/crisis';
 import {
   ALL_CATEGORIES, type Ctx, DELETED_NICKNAME, LIKES_WINDOW_MS, NOTICE_CATEGORY, type Row, type UserRow,
@@ -23,6 +23,7 @@ export async function toViews(ctx: Ctx, rows: Row[]) {
       nickname: author ? (author.nickname as string) : DELETED_NICKNAME,
       authorAvatar: (author?.avatar as string | null | undefined) ?? undefined,
       category: r.category as string,
+      hasAudio: !!r.audio_path,
       title: r.title as string,
       content: r.content as string,
       createdAt: r.created_at as string,
@@ -43,9 +44,10 @@ const rank = (p: { category: string; pinned?: boolean }): number => (p.category 
 const time = (p: { createdAt: string }): number => Date.parse(p.createdAt);
 
 // 공개 글 후보 (최근 순)
-async function publicRows(ctx: Ctx, category: string | null, limit: number, firstOnly = false, excludeNotices = false): Promise<Row[]> {
+async function publicRows(ctx: Ctx, category: string | null, limit: number, firstOnly = false, excludeNotices = false, music = false): Promise<Row[]> {
   const me = requireUser(ctx);
   let query = ctx.db.from('posts').select('*').eq('hidden', false).neq('moderation_hidden', true).eq('is_private', false);
+  if (music) query = query.not('audio_path','is',null);
   if (firstOnly) query = query.eq('is_first_post', true).not('author_id', 'is', null);
   if (category) query = query.eq('category', category);
   if (excludeNotices) query = query.neq('category', NOTICE_CATEGORY);
@@ -57,10 +59,10 @@ async function publicRows(ctx: Ctx, category: string | null, limit: number, firs
 // ---------- 목록 · 검색 ----------
 export async function list(ctx: Ctx, categoryArg: unknown, sortArg: unknown) {
   const category = str(categoryArg, 50) || '전체';
-  const sort = sortArg === 'likes' || sortArg === 'newcomers' ? sortArg : 'latest';
+  const sort = sortArg === 'likes' || sortArg === 'newcomers' || (sortArg === 'music' && category === '가사') ? sortArg : 'latest';
   const mixedFeed = category === '전체' && sort !== 'newcomers';
   const [rows, notices] = await Promise.all([
-    publicRows(ctx, category === '전체' ? null : category, 200, sort === 'newcomers', mixedFeed),
+    publicRows(ctx, category === '전체' ? null : category, 200, sort === 'newcomers', mixedFeed, sort === 'music'),
     // Query notices separately so a busy feed cannot push the last notice out.
     mixedFeed ? publicRows(ctx, NOTICE_CATEGORY, 200) : Promise.resolve([]),
   ]);
@@ -170,7 +172,8 @@ export async function update(ctx: Ctx, idArg: unknown, inputArg: unknown) {
   if ((fields.category === NOTICE_CATEGORY) !== (post.category === NOTICE_CATEGORY)) {
     throw new HttpError(400, '수정할 때는 공지글 유형을 변경할 수 없어요.');
   }
-  const updated = check(await ctx.db.from('posts').update({...fields, ...(fields.title!==post.title || fields.content!==post.content || fields.category!==post.category ? {edited_at:iso(ctx)} : {})})
+  const audio_path = await audioPath(ctx,me,fields.category,inputArg,post);
+  const updated = check(await ctx.db.from('posts').update({...fields, audio_path, ...(fields.title!==post.title || fields.content!==post.content || fields.category!==post.category || audio_path!==(post.audio_path ?? null) ? {edited_at:iso(ctx)} : {})})
     .eq('id', id).eq('author_id', me.id).eq('hidden', false).neq('moderation_hidden', true).select('*').maybeSingle()) as Row | null;
   if (!updated) throw new HttpError(404, '글을 찾을 수 없어요.');
   const count = countCrisisKeywords(`${fields.title} ${fields.content}`);
@@ -207,11 +210,12 @@ export async function create(ctx: Ctx, inputArg: unknown) {
   const me = requireUser(ctx);
   assertNotRestricted(ctx, me);
   const { category, title, content } = postFields(me, inputArg);
+  const audio_path = await audioPath(ctx,me,category,inputArg);
 
   const id = newId();
   check(
     await ctx.db.from('posts').insert({
-      id, author_id: me.id, category, title, content, hidden: false, is_private: false, pinned: false, created_at: iso(ctx),
+      id, author_id: me.id, category, title, content, audio_path, hidden: false, is_private: false, pinned: false, created_at: iso(ctx),
     }),
   );
 
@@ -394,4 +398,34 @@ export async function gardenEcho(ctx: Ctx, previous: unknown) {
     if(author) return {id:String(r.id), title, excerpt, nickname:String(author.nickname), category:String(r.category)};
   }
   return null;
+}
+
+const audioBucket = 'lyrics-audio';
+export async function audioUpload(ctx: Ctx, ext: unknown) {
+  const me = requireUser(ctx);
+  assertNotRestricted(ctx,me);
+  if (ext !== 'mp3' && ext !== 'm4a') throw new HttpError(400,'MP3 또는 M4A만 올릴 수 있어요.');
+  const path = `${me.id}/${newId()}.${ext}`;
+  const signed = check(await ctx.db.storage.from(audioBucket).createSignedUploadUrl(path));
+  return { path, token: signed?.token ?? null };
+}
+async function audioPath(ctx: Ctx, me: UserRow, category: string, input: unknown, existing?: Row) {
+  const path = (input as {audioPath?: unknown})?.audioPath;
+  if (category !== '가사' || path === null) return null;
+  if (path === undefined) return (existing?.audio_path as string | null | undefined) ?? null;
+  if (typeof path !== 'string' || !path.startsWith(`${me.id}/`) || !/^[0-9a-f-]{36}\.(mp3|m4a)$/.test(path.split('/')[1] ?? '') || path.split('/').length !== 2)
+    throw new HttpError(400,'올바른 음원 파일을 선택해주세요.');
+  if ((input as {audioConsent?: unknown}).audioConsent !== true) throw new HttpError(400,'음원 업로드 기준에 동의해주세요.');
+  const name = path.split('/')[1];
+  const objects = check(await ctx.db.storage.from(audioBucket).list(me.id,{search:name}));
+  if (!objects || !objects.some(o=>o.name===name)) throw new HttpError(400,'업로드된 음원을 찾을 수 없어요.');
+  return path;
+}
+export async function audioPlay(ctx: Ctx, idArg: unknown) {
+  const me = requireUser(ctx);
+  const post = await loadPost(ctx,str(idArg,60));
+  await assertCanView(ctx,me,post);
+  if (!post.audio_path) throw new HttpError(404,'등록된 음악이 없어요.');
+  const data = check(await ctx.db.storage.from(audioBucket).createSignedUrl(String(post.audio_path),120));
+  if (!data?.signedUrl) throw new HttpError(400, '음원 URL을 만들 수 없어요.'); return data.signedUrl;
 }
