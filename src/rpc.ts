@@ -45,6 +45,7 @@ export const handlers: Record<string, Handler> = {
 
   'profile.get': profile.profile,
   'profile.garden': profile.garden,
+  'profile.saveMood': profile.saveMood,
   'profile.saveBio': profile.saveBio,
   'direct.send': profile.send,
   'direct.inbox': profile.inbox,

@@ -20,8 +20,9 @@ export async function profile(ctx: Ctx, arg: unknown, startArg: unknown) {
 }
 export async function garden(ctx: Ctx) {
   const me = requireUser(ctx);
-  const [user, total] = await Promise.all([ctx.db.from('users').select('bio').eq('id', me.id).single(), ctx.db.rpc('garden_total', { p_user: me.id })]);
-  const u = check(user) as Row | null; return { bio: typeof u?.bio === 'string' ? u.bio : '', total: Number(check(total)) };
+  const [user, total] = await Promise.all([ctx.db.from('users').select('bio,garden_season,garden_sky').eq('id', me.id).single(), ctx.db.rpc('garden_total', { p_user: me.id })]);
+  const settings = check(user);
+  const s = settings as Row | null; return { bio: typeof s?.bio === 'string' ? s.bio : '', total: Number(check(total)), mood: { season: s?.garden_season ?? null, sky: s?.garden_sky ?? null } };
 }
 export async function saveBio(ctx: Ctx, arg: unknown) {
   const me = requireUser(ctx);
@@ -62,4 +63,10 @@ export async function report(ctx: Ctx, arg: unknown, reasonArg: unknown) {
   if (!note) throw new HttpError(404, '받은 쪽지만 신고할 수 있어요.');
   const result = await ctx.db.from('reports').insert({ id: newId(), target_type: 'note', target_id: id, target_preview: note.body, reason: '쪽지 신고', detail: reason, reporter_id: me.id });
   if (!isUniqueViolation(result.error)) check(result);
+}
+
+export async function saveMood(ctx:Ctx, season:unknown, sky:unknown) {
+  const me = requireUser(ctx);
+  if(typeof season!=='string' || !['auto','spring','summer','autumn','winter'].includes(season) || typeof sky!=='string' || !['auto','dawn','breeze','sunset','shower','rain','mist','cloud','firefly','stars','rainbow'].includes(sky)) throw new HttpError(400,'정원 분위기를 다시 골라주세요.');
+  check(await ctx.db.from('users').update({garden_season:season,garden_sky:sky}).eq('id',me.id));
 }
