@@ -340,19 +340,21 @@ export async function addComment(ctx: Ctx, postIdArg: unknown, contentArg: unkno
   const post = await loadPost(ctx, str(postIdArg, 60));
   await assertCanView(ctx, me, post);
   const parentId = parentArg == null ? null : str(parentArg, 60);
+  let recipient = post.author_id;
   if (parentId !== null) {
     const parent = check(await ctx.db.from('comments').select('author_id,parent_id').eq('id',parentId).eq('post_id',post.id as string).eq('hidden',false).maybeSingle());
     if (!parent || parent.parent_id || (await hiddenAuthorIds(ctx,me.id)).has(parent.author_id as string)) throw new HttpError(400,'답글을 달 수 없는 댓글이에요.');
+    recipient = parent.author_id;
   }
   const commentId = newId();
   check(await ctx.db.from('comments').insert({ id: commentId, parent_id: parentId, post_id: post.id, author_id: me.id, content, created_at: iso(ctx) }));
   await earnLeaves(ctx, me.id, 1, '댓글 작성', { type: 'comment', id: commentId });
-  if (post.author_id && post.author_id !== me.id) {
+  if (recipient && recipient !== me.id) {
     await pushNotifications(ctx, [
       {
-        userId: post.author_id as string,
+        userId: recipient as string,
         type: 'comment',
-        text: `${me.nickname}님이 ‘${shorten(post.title as string)}’ 글에 댓글을 남겼어요: “${shorten(content, 30)}”`,
+        text: parentId ? `${me.nickname}님이 내 댓글에 답글을 남겼어요: “${shorten(content, 30)}”` : `${me.nickname}님이 ‘${shorten(post.title as string)}’ 글에 댓글을 남겼어요: “${shorten(content, 30)}”`,
         link: `/post/${post.id}`,
       },
     ]);
