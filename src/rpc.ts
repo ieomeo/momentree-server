@@ -25,6 +25,7 @@ export const handlers: Record<string, Handler> = {
   'post.search': posts.search,
   'post.mine': posts.mine,
   'post.subscribed': posts.subscribedFeed,
+  'post.gardenEcho': posts.gardenEcho,
   'post.get': posts.get,
   'post.create': posts.create,
   'post.update': posts.update,

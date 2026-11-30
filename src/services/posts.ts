@@ -376,3 +376,22 @@ export async function deleteComment(ctx: Ctx, idArg: unknown): Promise<void> {
   const {me,id} = await ownComment(ctx,idArg);
   check(await ctx.db.from('comments').delete().eq('id',id).eq('author_id',me.id));
 }
+
+export async function gardenEcho(ctx: Ctx, previous: unknown) {
+  const me = requireUser(ctx);
+  const hidden = await hiddenAuthorIds(ctx, me.id);
+  const pool = check(await ctx.db.from('posts').select('id,author_id,title,content,category')
+    .in('category',['시','가사','단상']).eq('hidden',false).eq('moderation_hidden',false).eq('is_private',false)
+    .not('author_id','is',null).neq('author_id',me.id).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(200)) as Row[];
+  const eligible = pool.filter(r=>!hidden.has(String(r.author_id)) && r.id!==previous);
+  for(let tryCount=0;tryCount<5 && eligible.length;tryCount++) {
+    const [r] = eligible.splice(Math.floor(Math.random()*eligible.length),1);
+    const title=String(r.title), body=String(r.content).trim();
+    if(!body || countCrisisKeywords(`${title}\n${body}`)>0) continue;
+    const text=Array.from(body); const excerpt=text.length>180?text.slice(0,180).join('')+'…':body;
+    const authors=await usersByIds(ctx,[String(r.author_id)]);
+    const author=authors.get(String(r.author_id));
+    if(author) return {id:String(r.id), title, excerpt, nickname:String(author.nickname), category:String(r.category)};
+  }
+  return null;
+}
