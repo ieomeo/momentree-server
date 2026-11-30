@@ -44,6 +44,7 @@ export const handlers: Record<string, Handler> = {
   'social.blockedUsers': social.blockedUsers,
 
   'profile.get': profile.profile,
+  'profile.subscriptions': profile.subscriptions,
   'profile.garden': profile.garden,
   'profile.saveMood': profile.saveMood,
   'profile.saveBio': profile.saveBio,
@@ -61,6 +62,7 @@ export const handlers: Record<string, Handler> = {
 
   'admin.reports': admin.reports,
   'admin.reportHistory': admin.reportHistory,
+  'admin.restrictionHistory': admin.restrictionHistory,
   'admin.crisisKeywords': async (ctx) => admin.crisisKeywords(ctx),
   'admin.saveMemo': admin.saveMemo,
   'admin.alerts': admin.alerts,

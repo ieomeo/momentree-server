@@ -244,3 +244,21 @@ export async function saveMemo(ctx: Ctx, kind: unknown, id: unknown, memo: unkno
   if ((kind !== 'alert' && kind !== 'report') || typeof memo !== 'string' || memo.length > 2000) throw new HttpError(400, '메모는 2,000자까지 입력할 수 있어요.');
   check(await ctx.db.from(kind === 'alert' ? 'crisis_alerts' : 'reports').update({operator_memo: memo}).eq('id', str(id, 60)).select('id').single());
 }
+
+export async function restrictionHistory(ctx: Ctx, idArg: unknown) {
+  requireAdmin(ctx);
+  const report = check(await ctx.db.from('reports').select('target_type,target_id,moderation_author').eq('id',str(idArg,60)).maybeSingle());
+  if (!report) throw new HttpError(404,'신고를 찾을 수 없어요.');
+  const table = report.target_type === 'post' ? 'posts' : report.target_type === 'comment' ? 'comments' : 'direct_notes';
+  const author = table === 'direct_notes' ? 'sender_id' : 'author_id';
+  const target = check(await ctx.db.from(table).select(author).eq('id',report.target_id).maybeSingle()) as Row | null;
+  const uid = target?.[author] ?? report.moderation_author;
+  const entries: {id:string;days:number;createdAt:string}[] = [];
+  if (typeof uid !== 'string') return {known:false,entries};
+  for (let offset=0;;offset+=200) {
+    const rows = check(await ctx.db.from('moderation_history').select('id,restriction_days,created_at,reports!inner(moderation_author)').eq('reports.moderation_author',uid).eq('action','이용 제한').not('restriction_days','is',null).order('created_at',{ascending:false}).order('id',{ascending:false}).range(offset,offset+199)) as Row[];
+    entries.push(...rows.map(r=>({id:String(r.id),days:Number(r.restriction_days),createdAt:String(r.created_at)})));
+    if (rows.length < 200) break;
+  }
+  return {known:true,entries};
+}
