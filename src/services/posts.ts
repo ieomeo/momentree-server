@@ -291,6 +291,11 @@ export async function remove(ctx: Ctx, idArg: unknown): Promise<void> {
   const me = requireUser(ctx);
   const post = await loadPost(ctx, str(idArg, 60));
   if (post.author_id !== me.id && me.role !== 'admin') throw new HttpError(403, '삭제할 권한이 없어요.');
+  if (post.author_id === me.id) {
+    const until = new Date(Date.parse(iso(ctx)) + 30 * 86400000).toISOString();
+    check(await ctx.db.from('posts').update({hidden:true,trashed_until:until}).eq('id',post.id as string).eq('author_id',me.id).is('trashed_until',null));
+    return;
+  }
   check(await ctx.db.from('posts').delete().eq('id', post.id as string));
   if (post.author_id && post.author_id !== me.id) {
     await pushNotifications(ctx, [
@@ -430,4 +435,20 @@ export async function audioPlay(ctx: Ctx, idArg: unknown) {
   if (!post.audio_path) throw new HttpError(404,'등록된 음악이 없어요.');
   const data = check(await ctx.db.storage.from(audioBucket).createSignedUrl(String(post.audio_path),120));
   if (!data?.signedUrl) throw new HttpError(400, '음원 URL을 만들 수 없어요.'); return data.signedUrl;
+}
+
+
+export async function trash(ctx:Ctx) {
+  const me=requireUser(ctx);
+  const list=[];
+  for(let offset=0;;offset+=200) {
+    const rows=check(await ctx.db.from('posts').select('id,title,content,category,trashed_until').eq('author_id',me.id).gt('trashed_until',iso(ctx)).order('trashed_until',{ascending:false}).order('id').range(offset,offset+199));
+    list.push(...(rows ?? []));
+    if (!rows || rows.length<200) return list;
+  }
+}
+export async function restore(ctx:Ctx,idArg:unknown) {
+  const me=requireUser(ctx);
+  const row=check(await ctx.db.from('posts').update({hidden:false,trashed_until:null}).eq('id',str(idArg,60)).eq('author_id',me.id).gt('trashed_until',iso(ctx)).select('id').maybeSingle());
+  if(!row) throw new HttpError(404,'복원할 글이 없거나 보관 기간이 지났어요.');
 }

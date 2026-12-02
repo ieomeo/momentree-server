@@ -88,3 +88,71 @@ export async function subscriptions(ctx: Ctx) {
   const users = await usersByIds(ctx, ids);
   return ids.flatMap(id=>{const u=users.get(id);return u ? [{id,nickname:u.nickname,avatar:u.avatar}] : [];});
 }
+
+function calendarDay(zone: unknown, date = new Date()) {
+  if (typeof zone !== 'string' || zone.length > 80) throw new HttpError(400,'시간대를 확인해주세요.');
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(date);
+    return ['year','month','day'].map(k=>parts.find(p=>p.type===k)?.value).join('-');
+  } catch { throw new HttpError(400,'시간대를 확인해주세요.'); }
+}
+export async function calendarVisit(ctx: Ctx, zone: unknown) {
+  const me = requireUser(ctx);
+  check(await ctx.db.from('mind_calendar').upsert({user_id:me.id,day:calendarDay(zone)},{onConflict:'user_id,day',ignoreDuplicates:true}));
+}
+export async function calendarSave(ctx: Ctx, zone: unknown, day: unknown, note: unknown) {
+  const me = requireUser(ctx);
+  if (day !== calendarDay(zone) || typeof note !== 'string' || note.length > 120 || /[\r\n]/.test(note)) throw new HttpError(400,'오늘의 말을 한 줄, 120자 이내로 적어주세요.');
+  check(await ctx.db.from('mind_calendar').upsert({user_id:me.id,day,note:note.trim()},{onConflict:'user_id,day'}));
+}
+export async function calendarMonth(ctx: Ctx, zone: unknown, month: unknown) {
+  const me = requireUser(ctx);
+  const today = calendarDay(zone);
+  if (typeof month !== 'string' || !/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) throw new HttpError(400,'달을 다시 선택해주세요.');
+  const notes = check(await ctx.db.from('mind_calendar').select('day,note').eq('user_id',me.id).gte('day',`${month}-01`).lte('day',`${month}-31`.replace(/-31$/,`-${new Date(Date.UTC(+month.slice(0,4),+month.slice(5),0)).getUTCDate()}`)));
+  const [y,m] = month.split('-').map(Number);
+  const from = new Date(Date.UTC(y,m-1,0)).toISOString(), to = new Date(Date.UTC(y,m,2)).toISOString();
+  const stamps = new Set((notes ?? []).map(n=>String(n.day)));
+  for(let start=0;;start+=200) {
+    const rows = check(await ctx.db.from('posts').select('created_at').eq('author_id',me.id).gte('created_at',from).lt('created_at',to).order('created_at').order('id').range(start,start+199));
+    for(const row of rows ?? []) { const day = calendarDay(zone,new Date(String(row.created_at))); if(day.startsWith(month+'-')) stamps.add(day); }
+    if (!rows || rows.length<200) break;
+  }
+  return {today, stamps:[...stamps], notes:notes ?? []};
+}
+
+const letterZone = 'Asia/Seoul';
+export async function sealLetter(ctx: Ctx, title: unknown, body: unknown, period: unknown) {
+  const me = requireUser(ctx);
+  assertNotRestricted(ctx,me);
+  if(typeof title!=='string' || typeof body!=='string' || !title.trim() || !body.trim() || title.length>60 || body.length>1000) throw new HttpError(400,'제목과 편지 내용을 확인해주세요.');
+  const [y,m,d] = calendarDay(letterZone).split('-').map(Number);
+  let date: Date;
+  if(period==='week') date=new Date(Date.UTC(y,m-1,d+7));
+  else {
+    const months = period==='month' ? 1 : period==='threeMonths' ? 3 : period==='sixMonths' ? 6 : period==='year' ? 12 : 0;
+    if (!months) throw new HttpError(400,'편지를 열 시점을 골라주세요.');
+    const targetMonth = m-1+months;
+    date = new Date(Date.UTC(y,targetMonth,Math.min(d,new Date(Date.UTC(y,targetMonth+1,0)).getUTCDate())));
+  }
+  const opensOn=date.toISOString().slice(0,10);
+  check(await ctx.db.from('time_letters').insert({user_id:me.id,title:title.trim(),body:body.trim(),opens_on:opensOn}));
+  return {opensOn};
+}
+export async function letters(ctx: Ctx) {
+  const me=requireUser(ctx);
+  const today=calendarDay(letterZone);
+  const items: {id:string;opensOn:string;ready:boolean;opened:boolean}[]=[];
+  for(let offset=0;;offset+=200) {
+    const rows=check(await ctx.db.from('time_letters').select('id,opens_on,opened_at').eq('user_id',me.id).order('opens_on').order('id').range(offset,offset+199));
+    for(const r of rows??[]) items.push({id:String(r.id),opensOn:String(r.opens_on),ready:String(r.opens_on)<=today,opened:!!r.opened_at});
+    if(!rows || rows.length<200) return items;
+  }
+}
+export async function openLetter(ctx: Ctx, arg: unknown) {
+  const me=requireUser(ctx), id=uuid(arg), today=calendarDay(letterZone);
+  const row=check(await ctx.db.from('time_letters').select('title,body,opened_at').eq('id',id).eq('user_id',me.id).lte('opens_on',today).maybeSingle());
+  if(!row) throw new HttpError(404,'아직 열 수 없거나 찾을 수 없는 편지예요.');
+  if(!row.opened_at) check(await ctx.db.from('time_letters').update({opened_at:new Date().toISOString()}).eq('id',id).eq('user_id',me.id).is('opened_at',null));
+  return {title:String(row.title),body:String(row.body)};
+}
